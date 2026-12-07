@@ -3,6 +3,7 @@ package d10.backend.Controller;
 import java.time.LocalDate;
 import java.util.List;
 
+import org.springframework.data.domain.Sort;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,8 +16,10 @@ import d10.backend.DTO.RevenueBasisEnum;
 import d10.backend.DTO.SortByEnum;
 import d10.backend.DTO.TimeSpanEnum;
 import d10.backend.Model.CashRegister;
+import d10.backend.Model.CashRegisterTransaction;
 import d10.backend.Service.DataService;
 import d10.backend.Service.StockAnalyticsService;
+import d10.backend.Service.TransactionAnalyticsService;
 import lombok.RequiredArgsConstructor;
 
 /**
@@ -38,6 +41,7 @@ public class DataController {
 
     private final DataService dataService;
     private final StockAnalyticsService stockAnalyticsService;
+    private final TransactionAnalyticsService transactionAnalyticsService;
 
     // ---------------------------------------------------------------- sales
 
@@ -232,6 +236,51 @@ public class DataController {
             @RequestParam(value = "year") Integer year,
             @RequestParam(value = "registerType", required = false) CashRegister.CashRegisterType registerType) {
         return ResponseEntity.ok(dataService.getMonthlyCashFlow(year, registerType));
+    }
+
+    /**
+     * Totals, a day or month series and a per-tag breakdown of the cash
+     * register transactions matching the filters.
+     *
+     * Period: {@code month} of {@code year} (current year by default), the
+     * whole year, or every transaction with {@code allTime=true}. {@code tag}
+     * repeats; {@code match=ALL} (default) keeps transactions carrying every
+     * tag, {@code ANY} those carrying at least one. Without
+     * {@code registerType} only the peso registers are read, since USD holds
+     * another currency.
+     */
+    @GetMapping("/transactions/summary")
+    public ResponseEntity<?> getTransactionSummary(
+            @RequestParam(value = "year", required = false) Integer year,
+            @RequestParam(value = "month", required = false) Integer month,
+            @RequestParam(value = "allTime", defaultValue = "false") boolean allTime,
+            @RequestParam(value = "tag", required = false) List<String> tags,
+            @RequestParam(value = "match", defaultValue = "ALL") TransactionAnalyticsService.TagMatch match,
+            @RequestParam(value = "registerType", required = false) CashRegister.CashRegisterType registerType,
+            @RequestParam(value = "direction", required = false) CashRegisterTransaction.TransactionType direction) {
+        return ResponseEntity.ok(transactionAnalyticsService.summarize(TransactionAnalyticsService.filter(
+                year, month, allTime, tags, match, registerType, direction)));
+    }
+
+    /**
+     * The transactions behind /transactions/summary, same filters, a page at a
+     * time, by date or amount.
+     */
+    @GetMapping("/transactions/list")
+    public ResponseEntity<?> getTransactionList(
+            @RequestParam(value = "year", required = false) Integer year,
+            @RequestParam(value = "month", required = false) Integer month,
+            @RequestParam(value = "allTime", defaultValue = "false") boolean allTime,
+            @RequestParam(value = "tag", required = false) List<String> tags,
+            @RequestParam(value = "match", defaultValue = "ALL") TransactionAnalyticsService.TagMatch match,
+            @RequestParam(value = "registerType", required = false) CashRegister.CashRegisterType registerType,
+            @RequestParam(value = "direction", required = false) CashRegisterTransaction.TransactionType direction,
+            @RequestParam(value = "sort", defaultValue = "DATE") TransactionAnalyticsService.SortField sort,
+            @RequestParam(value = "order", defaultValue = "DESC") Sort.Direction order,
+            @RequestParam(value = "page", defaultValue = "0") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
+        return ResponseEntity.ok(transactionAnalyticsService.list(TransactionAnalyticsService.filter(
+                year, month, allTime, tags, match, registerType, direction), sort, order, page, size));
     }
 
     /**
