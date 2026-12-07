@@ -203,18 +203,41 @@ public class DataService {
     }
 
     /**
-     * The year of {@link #getMonthlySalesMetrics} folded into one row, with the
-     * ratios recomputed over the summed figures.
+     * The metrics of {@link #getMonthlySalesMetrics} folded into one row, with
+     * the ratios recomputed over the summed figures.
+     *
+     * The period is a whole year by default, a single month of that year when
+     * {@code month} is given, or every sale ever made when {@code allTime} is
+     * set, in which case {@code year} and {@code month} are ignored and come
+     * back null.
      */
-    public SalesMetricsSummaryDTO getSalesMetricsSummary(Integer year, RevenueBasisEnum basis) {
-        int targetYear = year == null ? LocalDate.now().getYear() : year;
+    public SalesMetricsSummaryDTO getSalesMetricsSummary(Integer year, Integer month, boolean allTime,
+            RevenueBasisEnum basis) {
+        Integer targetYear = allTime ? null : (year == null ? LocalDate.now().getYear() : year);
+        Integer targetMonth = allTime ? null : month;
+        if (targetMonth != null && (targetMonth < 1 || targetMonth > 12)) {
+            throw new IllegalArgumentException("month must be between 1 and 12");
+        }
+
+        LocalDate from;
+        LocalDate to;
+        if (allTime) {
+            from = null;
+            to = null;
+        } else if (targetMonth != null) {
+            from = LocalDate.of(targetYear, targetMonth, 1);
+            to = from.plusMonths(1);
+        } else {
+            from = LocalDate.of(targetYear, 1, 1);
+            to = from.plusYears(1);
+        }
 
         int invoiceCount = 0;
         int m2InvoiceCount = 0;
         double revenue = 0.0;
         double surfaceM2 = 0.0;
         double m2Revenue = 0.0;
-        for (Document row : monthlyLineMetrics(targetYear, null, null, basis).values()) {
+        for (Document row : monthlyLineMetrics(from, to, null, null, basis).values()) {
             invoiceCount += asInt(row.get("invoiceCount"));
             m2InvoiceCount += asInt(row.get("m2InvoiceCount"));
             revenue += asDouble(row.get("revenue"));
@@ -224,6 +247,7 @@ public class DataService {
 
         return new SalesMetricsSummaryDTO(
                 targetYear,
+                targetMonth,
                 invoiceCount,
                 round2(revenue),
                 invoiceCount == 0 ? 0.0 : round2(revenue / invoiceCount),
@@ -266,7 +290,23 @@ public class DataService {
      */
     private Map<Integer, Document> monthlyLineMetrics(int year, String category, String subcategory,
             RevenueBasisEnum basis) {
-        Criteria criteria = revenueCriteria(LocalDate.of(year, 1, 1), LocalDate.of(year + 1, 1, 1), basis);
+        return monthlyLineMetrics(LocalDate.of(year, 1, 1), LocalDate.of(year + 1, 1, 1), category, subcategory,
+                basis);
+    }
+
+    /**
+     * Same as above over an arbitrary date range; a null bound leaves that
+     * side open. Rows are keyed by calendar month only, so a range spanning
+     * several years folds the same month of each year together: fine for a
+     * summary that sums every row, not for a monthly series.
+     */
+    private Map<Integer, Document> monthlyLineMetrics(LocalDate from, LocalDate to, String category,
+            String subcategory, RevenueBasisEnum basis) {
+        Criteria criteria = revenueCriteria(from, to, basis);
+        if (from == null && to == null) {
+            // An undated invoice cannot be placed in a month.
+            criteria = criteria.and("date").ne(null);
+        }
 
         Set<String> productIds = filteredProductIds(category, subcategory);
         boolean filtered = productIds != null;
@@ -421,10 +461,25 @@ public class DataService {
     // =====================================================================
     /**
      * The 15 best selling products for a time span and sort criteria.
+     *
+     * When {@code month} is given the time span is ignored and the ranking
+     * covers that whole month of the current year instead.
      */
-    public List<BestSellingProductDTO> getBestSellingProducts(TimeSpanEnum timeSpan, SortByEnum sortBy,
-            RevenueBasisEnum basis) {
-        return buildProductSales(calculateStartDate(timeSpan), LocalDate.now().plusDays(1), basis).stream()
+    public List<BestSellingProductDTO> getBestSellingProducts(TimeSpanEnum timeSpan, Integer month,
+            SortByEnum sortBy, RevenueBasisEnum basis) {
+        LocalDate from;
+        LocalDate to;
+        if (month != null) {
+            if (month < 1 || month > 12) {
+                throw new IllegalArgumentException("month must be between 1 and 12");
+            }
+            from = LocalDate.now().withDayOfMonth(1).withMonth(month);
+            to = from.plusMonths(1);
+        } else {
+            from = calculateStartDate(timeSpan);
+            to = LocalDate.now().plusDays(1);
+        }
+        return buildProductSales(from, to, basis).stream()
                 .sorted(comparator(sortBy))
                 .limit(15)
                 .toList();

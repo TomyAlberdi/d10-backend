@@ -85,13 +85,21 @@ public class DataController {
     }
 
     /**
-     * The same metrics over a whole year, year to date for the current one.
+     * The same metrics folded over one period: a whole year by default (year
+     * to date for the current one), one month of it with {@code month}, or
+     * every sale ever made with {@code allTime=true}.
+     *
+     * @param year defaults to the current year
+     * @param month optional, 1-12, within {@code year}
+     * @param allTime when true, {@code year} and {@code month} are ignored
      */
     @GetMapping("/sales/metrics-summary")
     public ResponseEntity<?> getSalesMetricsSummary(
             @RequestParam(value = "year", required = false) Integer year,
+            @RequestParam(value = "month", required = false) Integer month,
+            @RequestParam(value = "allTime", defaultValue = "false") boolean allTime,
             @RequestParam(value = "basis", defaultValue = "COLLECTED") RevenueBasisEnum basis) {
-        return ResponseEntity.ok(dataService.getSalesMetricsSummary(year, basis));
+        return ResponseEntity.ok(dataService.getSalesMetricsSummary(year, month, allTime, basis));
     }
 
     /**
@@ -141,13 +149,17 @@ public class DataController {
 
     /**
      * The 15 best selling products for a time span and sort criteria.
+     *
+     * @param month optional, 1-12: rank that month of the current year
+     * instead of the time span
      */
     @GetMapping("/best-selling-products/{timeSpan}/{sortBy}")
     public ResponseEntity<?> getBestSellingProducts(
             @PathVariable TimeSpanEnum timeSpan,
             @PathVariable SortByEnum sortBy,
+            @RequestParam(value = "month", required = false) Integer month,
             @RequestParam(value = "basis", defaultValue = "COLLECTED") RevenueBasisEnum basis) {
-        return ResponseEntity.ok(dataService.getBestSellingProducts(timeSpan, sortBy, basis));
+        return ResponseEntity.ok(dataService.getBestSellingProducts(timeSpan, month, sortBy, basis));
     }
 
     /**
