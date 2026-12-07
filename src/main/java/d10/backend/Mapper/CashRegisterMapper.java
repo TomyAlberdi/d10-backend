@@ -7,6 +7,7 @@ import d10.backend.Model.CashRegister;
 import d10.backend.Model.CashRegisterTransaction;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 public class CashRegisterMapper {
 
@@ -36,7 +37,8 @@ public class CashRegisterMapper {
         transaction.setType(dto.getType());
         transaction.setDescription(dto.getDescription());
         // The register is set by CashRegisterService, which also moves the
-        // amounts between registers and keeps USD apart.
+        // amounts between registers and keeps USD apart. The tags are also
+        // set there, once checked to exist.
     }
 
     public static CashRegisterTransactionDTO toDTO(CashRegisterTransaction transaction) {
@@ -51,7 +53,8 @@ public class CashRegisterMapper {
                 transaction.getDateTime(),
                 transaction.getRegisterType(),
                 transaction.getInvoiceId(),
-                transaction.getInvoiceNumber()
+                transaction.getInvoiceNumber(),
+                transaction.getTagIds() != null ? transaction.getTagIds() : List.of()
         );
     }
 

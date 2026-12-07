@@ -75,16 +75,18 @@ public class CashRegisterController {
      * Returns paginated transactions.
      * Default page size: 50
      * If date is provided, filters by that date. If not provided, returns all transactions.
-     * Supports optional type filter (PAPER, DIGITAL or USD) and optional direction filter (IN or OUT).
+     * Supports optional type filter (PAPER, DIGITAL or USD), optional direction filter (IN or OUT)
+     * and optional tag filter (tag ids, repeated as tag=a&tag=b; a transaction matches if it has any).
      */
     @GetMapping("/transactions/paginated")
     public ResponseEntity<Page<CashRegisterTransactionDTO>> listTransactionsPaginated(
             @RequestParam(value = "date", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             @RequestParam(value = "type", required = false) CashRegister.CashRegisterType type,
             @RequestParam(value = "direction", required = false) CashRegisterTransaction.TransactionType direction,
+            @RequestParam(value = "tag", required = false) List<String> tags,
             @RequestParam(value = "page", defaultValue = "0") int page,
             @RequestParam(value = "size", defaultValue = "50") int size) {
-        return ResponseEntity.ok(cashRegisterService.listTransactionsPaginated(date, type, direction, page, size));
+        return ResponseEntity.ok(cashRegisterService.listTransactionsPaginated(date, type, direction, tags, page, size));
     }
 
     /**

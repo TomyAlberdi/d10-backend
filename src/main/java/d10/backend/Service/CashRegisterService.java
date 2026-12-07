@@ -3,6 +3,7 @@ package d10.backend.Service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -10,9 +11,13 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 
 import d10.backend.DTO.CashRegister.CashRegisterDTO;
@@ -34,6 +39,8 @@ public class CashRegisterService {
 
     private final CashRegisterRepository cashRegisterRepository;
     private final CashRegisterTransactionRepository transactionRepository;
+    private final TransactionTagService transactionTagService;
+    private final MongoTemplate mongoTemplate;
 
     private CashRegister getOrCreateRegister(CashRegister.CashRegisterType type) {
         // Exhaustive switch: a new register type fails to compile until it is
@@ -57,6 +64,7 @@ public class CashRegisterService {
 
     public CashRegisterTransactionDTO createTransaction(CreateCashRegisterTransactionDTO dto) {
         validateAmount(dto.getAmount());
+        List<String> tagIds = transactionTagService.resolveTagIds(dto.getTagIds());
         CashRegister register = getOrCreateRegister(dto.getRegisterType());
 
         double signedAmount = getSignedAmount(dto.getAmount(), dto.getType());
@@ -64,20 +72,15 @@ public class CashRegisterService {
         cashRegisterRepository.save(register);
 
         CashRegisterTransaction transaction = CashRegisterMapper.toEntity(dto);
+        transaction.setTagIds(tagIds);
         transaction = transactionRepository.save(transaction);
         return CashRegisterMapper.toDTO(transaction);
     }
 
     /**
-     * Edits the direction, amount, description and register of a transaction.
-     * The old amount is taken back from the register it was recorded in and
-     * the new one applied to the register it ends up in, the same one unless
-     * it moves between cash and digital. USD holds another currency, so a
-     * transaction never moves in or out of it.
-     */
-    /**
      * Records money a sale brought in (IN) or gave back (OUT), linked to the
-     * sale so each one can list the other.
+     * sale so each one can list the other. Payments (IN) get the sale tag;
+     * refunds (OUT) are left untagged.
      */
     public CashRegisterTransaction createInvoiceTransaction(Invoice invoice, double amount,
             CashRegister.CashRegisterType registerType, CashRegisterTransaction.TransactionType type) {
@@ -95,6 +98,9 @@ public class CashRegisterService {
         transaction.setRegisterType(registerType);
         transaction.setInvoiceId(invoice.getId());
         transaction.setInvoiceNumber(invoice.getInvoiceNumber());
+        if (type == CashRegisterTransaction.TransactionType.IN) {
+            transaction.setTagIds(new ArrayList<>(List.of(transactionTagService.getOrCreateSaleTag().getId())));
+        }
         return transactionRepository.save(transaction);
     }
 
@@ -121,6 +127,13 @@ public class CashRegisterService {
         return net;
     }
 
+    /**
+     * Edits the direction, amount, description, register and tags of a
+     * transaction. The old amount is taken back from the register it was
+     * recorded in and the new one applied to the register it ends up in, the
+     * same one unless it moves between cash and digital. USD holds another
+     * currency, so a transaction never moves in or out of it.
+     */
     public CashRegisterTransactionDTO updateTransaction(String id, CreateCashRegisterTransactionDTO dto) {
         validateAmount(dto.getAmount());
         if (dto.getType() == null) {
@@ -135,6 +148,10 @@ public class CashRegisterService {
                 && (oldType == CashRegister.CashRegisterType.USD || newType == CashRegister.CashRegisterType.USD)) {
             throw new IllegalArgumentException("Una transacción no puede pasar de USD a pesos ni de pesos a USD.");
         }
+        // Checked before any register moves, so an unknown tag changes nothing.
+        List<String> tagIds = dto.getTagIds() != null
+                ? transactionTagService.resolveTagIds(dto.getTagIds())
+                : existing.getTagIds();
 
         double oldSigned = getSignedAmount(existing.getAmount(), existing.getType());
         double newSigned = getSignedAmount(dto.getAmount(), dto.getType());
@@ -153,6 +170,7 @@ public class CashRegisterService {
 
         CashRegisterMapper.updateFromDTO(existing, dto);
         existing.setRegisterType(newType);
+        existing.setTagIds(tagIds);
         existing = transactionRepository.save(existing);
 
         return CashRegisterMapper.toDTO(existing);
@@ -244,7 +262,8 @@ public class CashRegisterService {
 
     /**
      * Returns paginated transactions for a given date range, optional register type
-     * (PAPER/DIGITAL/USD) and optional direction (IN/OUT).
+     * (PAPER/DIGITAL/USD), optional direction (IN/OUT) and optional tags.
+     * With tags, a transaction is listed if it has any of them.
      * Default page size is 50.
      * If date is null, returns all transactions.
      * Transactions are ordered by date with most recent first.
@@ -253,6 +272,7 @@ public class CashRegisterService {
             LocalDate date,
             CashRegister.CashRegisterType type,
             CashRegisterTransaction.TransactionType direction,
+            List<String> tagIds,
             int page,
             int size) {
         // Use default size of 50 if not specified or if size is 0
@@ -261,42 +281,30 @@ public class CashRegisterService {
         }
         Pageable pageable = PageRequest.of(page, size, Sort.by("dateTime").descending());
 
-        Page<CashRegisterTransaction> transactions;
-
-        // If date is null, fetch all transactions
-        if (date == null) {
-            if (type != null && direction != null) {
-                transactions = transactionRepository
-                        .findByRegisterTypeAndTypeOrderByDateTimeAsc(type, direction, pageable);
-            } else if (type != null) {
-                transactions = transactionRepository
-                        .findByRegisterTypeOrderByDateTimeAsc(type, pageable);
-            } else if (direction != null) {
-                transactions = transactionRepository
-                        .findByTypeOrderByDateTimeAsc(direction, pageable);
-            } else {
-                transactions = transactionRepository
-                        .findAllByOrderByDateTimeAsc(pageable);
-            }
-        } else {
-            // Otherwise, fetch transactions for the specific date
-            LocalDateTime start = date.atStartOfDay();
-            LocalDateTime end = LocalDateTime.of(date, LocalTime.MAX);
-            if (type != null && direction != null) {
-                transactions = transactionRepository
-                        .findByDateTimeBetweenAndRegisterTypeAndTypeOrderByDateTimeAsc(start, end, type, direction, pageable);
-            } else if (type != null) {
-                transactions = transactionRepository
-                        .findByDateTimeBetweenAndRegisterTypeOrderByDateTimeAsc(start, end, type, pageable);
-            } else if (direction != null) {
-                transactions = transactionRepository
-                        .findByDateTimeBetweenAndTypeOrderByDateTimeAsc(start, end, direction, pageable);
-            } else {
-                transactions = transactionRepository
-                        .findByDateTimeBetweenOrderByDateTimeAsc(start, end, pageable);
-            }
+        List<Criteria> criteria = new ArrayList<>();
+        if (date != null) {
+            criteria.add(Criteria.where("dateTime")
+                    .gte(date.atStartOfDay())
+                    .lte(LocalDateTime.of(date, LocalTime.MAX)));
         }
-        return transactions.map(CashRegisterMapper::toDTO);
+        if (type != null) {
+            criteria.add(Criteria.where("registerType").is(type));
+        }
+        if (direction != null) {
+            criteria.add(Criteria.where("type").is(direction));
+        }
+        List<String> tags = tagIds == null ? List.of()
+                : tagIds.stream().filter(id -> id != null && !id.isBlank()).distinct().toList();
+        if (!tags.isEmpty()) {
+            // Matches transactions whose tag list contains any of the tags.
+            criteria.add(Criteria.where("tagIds").in(tags));
+        }
+        Query query = new Query(criteria.isEmpty() ? new Criteria() : new Criteria().andOperator(criteria));
+
+        long total = mongoTemplate.count(query, CashRegisterTransaction.class);
+        List<CashRegisterTransaction> transactions = mongoTemplate.find(query.with(pageable),
+                CashRegisterTransaction.class);
+        return new PageImpl<>(transactions, pageable, total).map(CashRegisterMapper::toDTO);
     }
 
 }

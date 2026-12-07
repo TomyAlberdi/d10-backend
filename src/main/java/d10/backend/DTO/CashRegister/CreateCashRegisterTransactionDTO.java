@@ -1,5 +1,7 @@
 package d10.backend.DTO.CashRegister;
 
+import java.util.List;
+
 import d10.backend.Model.CashRegister;
 import d10.backend.Model.CashRegisterTransaction;
 import lombok.AllArgsConstructor;
@@ -20,6 +22,12 @@ public class CreateCashRegisterTransactionDTO {
     private String description;
 
     private CashRegister.CashRegisterType registerType;
+
+    /**
+     * Ids of the transaction's tags. On an update, null keeps the current
+     * ones and an empty list removes them all.
+     */
+    private List<String> tagIds;
 
 }
 

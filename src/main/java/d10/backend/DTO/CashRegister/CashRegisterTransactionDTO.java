@@ -1,6 +1,7 @@
 package d10.backend.DTO.CashRegister;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 import d10.backend.Model.CashRegister;
 import d10.backend.Model.CashRegisterTransaction;
@@ -28,6 +29,7 @@ public class CashRegisterTransactionDTO {
     private CashRegister.CashRegisterType registerType;
     private String invoiceId;
     private String invoiceNumber;
+    private List<String> tagIds;
 
 }
 

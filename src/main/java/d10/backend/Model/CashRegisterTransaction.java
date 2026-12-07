@@ -8,6 +8,8 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 @Getter
 @Setter
@@ -33,6 +35,9 @@ public class CashRegisterTransaction {
     private String invoiceId;
 
     private String invoiceNumber;
+
+    // Ids of its TransactionTags; empty for transactions written before tags
+    private List<String> tagIds = new ArrayList<>();
 
     public enum TransactionType {
         IN, OUT
