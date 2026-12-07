@@ -57,8 +57,9 @@ public class InvoiceController {
             @RequestParam(name = "q", required = false) String q,
             @RequestParam(name = "status", required = false) Invoice.Status status,
             @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
-        return ResponseEntity.ok(invoiceService.searchInvoices(q, status, from, to));
+            @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(name = "stockNotDecreased", defaultValue = "false") boolean stockNotDecreased) {
+        return ResponseEntity.ok(invoiceService.searchInvoices(q, status, from, to, stockNotDecreased));
     }
 
     @GetMapping("/stock-not-decreased")

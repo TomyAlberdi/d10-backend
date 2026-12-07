@@ -1,6 +1,8 @@
 package d10.backend.Service;
 
+import java.text.Normalizer;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -10,6 +12,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 
 import d10.backend.DTO.Invoice.CreateInvoiceDTO;
@@ -33,6 +39,7 @@ public class InvoiceService {
     private final ProductService productService;
     private final CashRegisterService cashRegisterService;
     private final ClientService clientService;
+    private final MongoTemplate mongoTemplate;
 
     /**
      * Statuses that mean the sale is settled/paid in full. Mirrors the
@@ -301,43 +308,123 @@ public class InvoiceService {
         invoiceRepository.deleteById(id);
     }
 
-    public List<Invoice> searchInvoices(String q) {
-        return searchInvoices(q, null, null, null);
-    }
+    /** Size of the list shown when nothing is searched or filtered. */
+    private static final int RECENT_INVOICES_LIMIT = 25;
 
-    public List<Invoice> searchInvoices(String q, LocalDate from, LocalDate to) {
-        return searchInvoices(q, null, from, to);
-    }
-
-    public List<Invoice> searchInvoices(String q, Invoice.Status status) {
-        return searchInvoices(q, status, null, null);
-    }
-
-    public List<Invoice> searchInvoices(String q, Invoice.Status status, LocalDate from, LocalDate to) {
-        List<Invoice> results;
-        if (q == null || q.trim().isEmpty()) {
-            if (status == null) {
-                results = invoiceRepository.findTop25ByOrderByDateDescInvoiceNumberDesc();
-            } else {
-                results = invoiceRepository.findByStatusOrderByDateDescInvoiceNumberDesc(status);
+    /**
+     * Invoices matching the text, status, date range and stock filter given,
+     * newest first. Every filter runs in the database: with nothing set only
+     * the most recent invoices are returned, with any filter set all the
+     * matches are. The range includes both {@code from} and {@code to}, and a
+     * reversed range is read the right way round.
+     */
+    public List<Invoice> searchInvoices(String q, Invoice.Status status, LocalDate from, LocalDate to,
+            boolean stockNotDecreased) {
+        List<Criteria> criteria = new ArrayList<>();
+        if (q != null && !q.trim().isEmpty()) {
+            String pattern = searchPattern(q);
+            criteria.add(new Criteria().orOperator(
+                    Criteria.where("invoiceNumber").regex(pattern, "i"),
+                    Criteria.where("client.cuitDni").regex(pattern, "i"),
+                    Criteria.where("client.name").regex(pattern, "i")));
+        }
+        if (status != null) {
+            criteria.add(Criteria.where("status").is(status));
+        }
+        if (stockNotDecreased) {
+            criteria.add(Criteria.where("stockDecreased").is(false));
+        }
+        if (from != null && to != null && from.isAfter(to)) {
+            LocalDate swap = from;
+            from = to;
+            to = swap;
+        }
+        if (from != null || to != null) {
+            Criteria date = Criteria.where("date");
+            if (from != null) {
+                date = date.gte(from);
             }
-        } else if (status == null) {
-            results = invoiceRepository.findByInvoiceNumberOrClientCuitDniOrClientName(q);
-        } else {
-            results = invoiceRepository.findByStatusAndInvoiceNumberOrClientCuitDniOrClientName(status, q);
+            if (to != null) {
+                date = date.lt(to.plusDays(1));
+            }
+            criteria.add(date);
         }
 
-        if (from == null && to == null) {
-            return results;
+        Query query = new Query(criteria.isEmpty() ? new Criteria() : new Criteria().andOperator(criteria))
+                .with(Sort.by(Sort.Direction.DESC, "date", "invoiceNumber"));
+        if (criteria.isEmpty()) {
+            query.limit(RECENT_INVOICES_LIMIT);
         }
+        return mongoTemplate.find(query, Invoice.class);
+    }
 
-        LocalDate start = from != null ? from : LocalDate.of(1900, 1, 1);
-        LocalDate end = to != null ? to : LocalDate.now().plusDays(1);
-        return results.stream()
-                .filter(invoice -> invoice.getDate() != null)
-                .filter(invoice -> !invoice.getDate().isBefore(start))
-                .filter(invoice -> !invoice.getDate().isAfter(end))
-                .toList();
+    /** Letters that also match their accented forms, in both cases. */
+    private static final Map<Character, String> ACCENT_CLASSES = Map.of(
+            'a', "[aáàâäãAÁÀÂÄÃ]",
+            'e', "[eéèêëEÉÈÊË]",
+            'i', "[iíìîïIÍÌÎÏ]",
+            'o', "[oóòôöõOÓÒÔÖÕ]",
+            'u', "[uúùûüUÚÙÛÜ]",
+            'n', "[nñNÑ]",
+            'c', "[cçCÇ]");
+
+    /** What may sit between two digits of a CUIT/DNI: "20-12345678-9", "12.345.678". */
+    private static final String DIGIT_SEPARATORS = "[-./\\s]*";
+
+    private static boolean isSeparator(char c) {
+        return c == '-' || c == '.' || c == '/' || Character.isWhitespace(c);
+    }
+
+    /**
+     * The regex that finds the text typed in the search box. The text is
+     * matched literally ("(" or "*" are not regex syntax), ignoring case and
+     * accents ("perez" finds "Pérez"), with any run of spaces matching any
+     * other, and with digits matched whatever separators sit between them, so
+     * "20123456789" finds "20-12345678-9" and the other way round.
+     */
+    static String searchPattern(String text) {
+        String plain = Normalizer.normalize(text.trim(), Normalizer.Form.NFD).replaceAll("\\p{M}", "");
+        StringBuilder pattern = new StringBuilder();
+        int i = 0;
+        while (i < plain.length()) {
+            char c = plain.charAt(i);
+            if (isSeparator(c)) {
+                int end = i;
+                while (end < plain.length() && isSeparator(plain.charAt(end))) {
+                    end++;
+                }
+                boolean betweenDigits = i > 0 && Character.isDigit(plain.charAt(i - 1))
+                        && end < plain.length() && Character.isDigit(plain.charAt(end));
+                if (betweenDigits) {
+                    pattern.append(DIGIT_SEPARATORS);
+                } else {
+                    for (int k = i; k < end; k++) {
+                        char s = plain.charAt(k);
+                        if (!Character.isWhitespace(s)) {
+                            pattern.append('\\').append(s);
+                        } else if (k == i || !Character.isWhitespace(plain.charAt(k - 1))) {
+                            pattern.append("\\s+");
+                        }
+                    }
+                }
+                i = end;
+            } else if (Character.isDigit(c)) {
+                pattern.append(c);
+                if (i + 1 < plain.length() && Character.isDigit(plain.charAt(i + 1))) {
+                    pattern.append(DIGIT_SEPARATORS);
+                }
+                i++;
+            } else if (Character.isLetter(c)) {
+                String accents = ACCENT_CLASSES.get(Character.toLowerCase(c));
+                pattern.append(accents != null ? accents : String.valueOf(c));
+                i++;
+            } else {
+                // A backslash before a symbol always means the symbol itself.
+                pattern.append('\\').append(c);
+                i++;
+            }
+        }
+        return pattern.toString();
     }
 
     public List<Invoice> getInvoicesWithStockNotDecreased() {
